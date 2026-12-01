@@ -327,18 +327,27 @@ local function copyMatches( copiedRgba, pixelRows, width, height )
 
 end
 
--- Material caches by path, so every temp file gets its own name, or it'd hand back an older shot
-local compressCount = 0
+-- Materials are never freed, so a new path every shot leaks a full screen texture every shot.
+-- Instead it's one path per screen size, like the render targets, reloaded from disk each time.
+-- Loads pngPath as a material, flags as Material takes them, made fresh from the file on disk
+local function loadReusedMaterial( pngPath, flags )
+    local material = Material( "data/" .. pngPath, flags )
+    if material:IsError() then return material end
+
+    -- Material hands back the cached one, still holding the last shot, until it's reloaded
+    material:GetTexture( "$basetexture" ):Download()
+    return material
+
+end
 
 -- Returns the compressed png, or nil if the engine's copy came out too different
 local function compressPng( uncompressedPng, pixelRows, width, height )
     -- the engine only loads pictures from files, so the uncompressed one goes in a temp file
-    compressCount = compressCount + 1
-    local tempPath = "alphashot/compressing_" .. compressCount .. ".png"
+    local tempPath = "alphashot/compressing_" .. width .. "x" .. height .. ".png"
     file.Write( tempPath, uncompressedPng )
 
     -- no "smooth", so every pixel is copied as is, not blended with its neighbours
-    local material = Material( "data/" .. tempPath )
+    local material = loadReusedMaterial( tempPath )
     if material:IsError() then
         file.Delete( tempPath )
         return nil
@@ -407,7 +416,7 @@ local function captureWithMapAs( mapMaterial, width, height )
         w = width,
         h = height,
         drawhud = false,
-        drawviewmodel = false,
+        drawviewmodel = true,
         drawmonitors = false,
     } )
 
@@ -467,9 +476,14 @@ local function drawPreview()
 
 end
 
--- Returns false if the saved png wouldn't load
-local function showPreview( path )
-    local material = Material( "data/" .. path, "smooth" )
+-- Returns false if the png wouldn't load
+-- it's loaded from its own copy, not the saved file, see loadReusedMaterial
+-- the copy stays on disk, the preview draws from it for seconds after
+local function showPreview( png, width, height )
+    local previewPath = "alphashot/preview_" .. width .. "x" .. height .. ".png"
+    file.Write( previewPath, png )
+
+    local material = loadReusedMaterial( previewPath, "smooth" )
     if material:IsError() then return false end
 
     -- a new shot replaces whatever's showing, and gets its own full countdown
@@ -492,7 +506,6 @@ local savedColor = Color( 0, 255, 255 )
 local failedColor = Color( 255, 120, 80 )
 
 -- Two shots in the same second would share a name, so the second gets _2, the next _3, and so on.
--- That matters for the preview too, Material caches by path, it'd show the old picture.
 local function freeFileName( baseName )
     local fileName = baseName .. ".png"
     local count = 1
@@ -580,7 +593,7 @@ local function takeAlphashot( options )
 
     end
 
-    if showCameraRoll:GetBool() and not showPreview( path ) then
+    if showCameraRoll:GetBool() and not showPreview( png, width, height ) then
         chat.AddText( failedColor, "Couldn't load it back for the preview, the png may be broken." )
 
     end
